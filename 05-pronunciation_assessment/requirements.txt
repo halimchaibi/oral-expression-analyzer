@@ -1,0 +1,2 @@
+# Block 5 — Azure Speech pronunciation assessment
+azure-cognitiveservices-speech>=1.40.0

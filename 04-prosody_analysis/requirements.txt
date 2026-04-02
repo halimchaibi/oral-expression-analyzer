@@ -1,0 +1,6 @@
+# Block 4 — Prosody extractor (minimal set)
+praat-parselmouth>=0.4.3
+librosa>=0.10.0
+scipy>=1.11.0
+numpy>=1.26.0,<3
+soundfile>=0.12.0

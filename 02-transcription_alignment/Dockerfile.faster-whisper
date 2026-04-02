@@ -1,0 +1,36 @@
+# Block 2 — Transcription env (faster-whisper)
+# CPU-focused image; switch base to CUDA if you want GPU acceleration.
+
+FROM python:3.11-slim AS base
+
+LABEL org.opencontainers.image.title="OraclExpression Block 02 — Faster-Whisper"
+LABEL org.opencontainers.image.description="PoC transcription (faster-whisper + word timestamps)"
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+# System deps for audio + ONNX
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+      ffmpeg \
+      libsndfile1 \
+      git \
+      curl \
+      ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Install Python deps
+COPY requirements-faster-whisper.txt .
+RUN python -m pip install --no-cache-dir -r requirements-faster-whisper.txt \
+ && python -m nltk.downloader cmudict
+
+# Bring in transcriber code (lives in this folder)
+# Build from repo root: docker build -f 02-transcription_alignment/Dockerfile.faster-whisper -t fw .
+COPY faster_whisper_transcriber.py transcribe_entrypoint.py /app/
+
+# Usage: transcribe_entrypoint.py <wav> [out_json] [--model base] [--language en]
+ENTRYPOINT ["python", "transcribe_entrypoint.py"]
+CMD ["--help"]

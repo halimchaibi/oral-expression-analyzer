@@ -1,0 +1,44 @@
+# Block 2 — Alignment env (Montreal Forced Aligner)
+# Aligned to the official MFA Docker pattern (mambaforge base, dedicated /env).
+
+FROM condaforge/mambaforge:latest AS base
+
+LABEL org.opencontainers.image.title="OraclExpression Block 02 — MFA"
+LABEL org.opencontainers.image.description="PoC Montreal Forced Aligner (conda / mamba)"
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    CONDA_PREFIX=/env \
+    MFA_ROOT_DIR=/mfa
+
+WORKDIR /app
+
+# Create non-root user and MFA work dir
+RUN mkdir -p /mfa && \
+    useradd -ms /bin/bash mfauser && \
+    chown -R mfauser /mfa
+
+# Create env and install MFA + speechbrain (as in official image), then models
+RUN mamba create -p ${CONDA_PREFIX} python=3.10 -y && \
+    mamba run -p ${CONDA_PREFIX} mamba install -c conda-forge montreal-forced-aligner -y && \
+    mamba run -p ${CONDA_PREFIX} python -m pip install speechbrain && \
+    mamba run -p ${CONDA_PREFIX} mfa model download acoustic english_mfa && \
+    mamba run -p ${CONDA_PREFIX} mfa model download dictionary english_mfa && \
+    conda clean -afy
+
+# Ensure env is first on PATH and owned by non-root
+RUN chown -R mfauser ${CONDA_PREFIX}
+ENV PATH=${CONDA_PREFIX}/bin:$PATH
+
+# Bring in aligner helper code
+COPY mfa_aligner.py /app/
+
+USER mfauser
+# Initialize MFA server directory as non-root (per official doc)
+ENV MFA_ROOT_DIR=/mfa
+RUN conda run -p ${CONDA_PREFIX} mfa server init
+
+# Compose/docker run: ENTRYPOINT is "mfa" — pass only subcommands, e.g. CMD ["version"] or:
+# docker run --rm ... image align /data/input english_mfa english_mfa /data/out --clean
+ENTRYPOINT ["mfa"]
+CMD ["--help"]

@@ -1,0 +1,145 @@
+# OraclExpression PoC — sequential pipeline (Compose v2+)
+# Requires: Docker Compose with support for `depends_on.condition: service_completed_successfully`
+#
+# 1. Copy a WAV under ./pipeline-data/in/ (e.g. sample.wav)
+# 2. cp .env.example .env and fill secrets
+# 3. Set INPUT_WAV=/data/in/sample.wav in .env (or your filename)
+# 4. docker compose run --rm audio_preprocessing   OR  docker compose up (runs full chain)
+#
+# Transcription exit 137: usually OOM (SIGKILL). Give Docker Desktop / WSL enough RAM
+# (often 8 GB+ for WHISPER_MODEL=small on CPU), or set WHISPER_MODEL=base, or tune
+# WHISPER_CPU_THREADS / WHISPER_BEAM_SIZE in .env (see .env copy.example).
+
+name: oral-expression
+
+services:
+  audio_preprocessing:
+    build:
+      context: ./01-audio_preprocessing
+    image: oral:01-audio-preprocessing
+    volumes:
+      - ${PIPELINE_DATA_HOST:-./pipeline-data}:/data
+    environment:
+      INPUT_WAV: ${INPUT_WAV:-/data/in/sample.wav}
+    # Override image ENTRYPOINT — otherwise "command" is passed as args to preprocessor.py (→ "sh" as path).
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - exec python /app/preprocessor.py "$$INPUT_WAV" /data/out/01-audio_preprocessing
+
+  transcription_alignment:
+    build:
+      context: ./02-transcription_alignment
+      dockerfile: Dockerfile.faster-whisper
+    image: oral:02-transcription-alignment
+    depends_on:
+      audio_preprocessing:
+        condition: service_completed_successfully
+    volumes:
+      - ${PIPELINE_DATA_HOST:-./pipeline-data}:/data
+    environment:
+      WHISPER_MODEL: ${WHISPER_MODEL:-small}
+      WHISPER_CPU_THREADS: ${WHISPER_CPU_THREADS:-2}
+      WHISPER_BEAM_SIZE: ${WHISPER_BEAM_SIZE:-1}
+      WHISPER_BEST_OF: ${WHISPER_BEST_OF:-1}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        W=$$(find /data/out/01-audio_preprocessing -name '*_processed.wav' | head -n1)
+        if [ -z "$$W" ]; then echo "No *_processed.wav under /data/out/01-audio_preprocessing" >&2; exit 1; fi
+        mkdir -p /data/out/02-transcription_alignment
+        exec python /app/transcribe_entrypoint.py "$$W" /data/out/02-transcription_alignment/transcript.json
+
+  mfa_alignment:
+    build:
+      context: ./02-transcription_alignment
+      dockerfile: Dockerfile.mfa
+    image: oral:02-mfa
+    depends_on:
+      transcription_alignment:
+        condition: service_completed_successfully
+    volumes:
+      - ${PIPELINE_DATA_HOST:-./pipeline-data}:/data
+    # ENTRYPOINT is already "mfa" — only pass subcommand + args (not "mfa" again).
+    # Placeholder success step; override for real align, e.g.:
+    # command: ["align", "/data/mfa/input", "english_mfa", "english_mfa", "/data/mfa/output", "--clean"]
+    command: ["version"]
+
+  accent_profiling:
+    build:
+      context: ./03-accent_profiling
+    image: oral:03-accent-profiling
+    depends_on:
+      mfa_alignment:
+        condition: service_completed_successfully
+    volumes:
+      - ${PIPELINE_DATA_HOST:-./pipeline-data}:/data
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        mkdir -p /data/out/03-accent_profiling
+        W=$$(find /data/out/01-audio_preprocessing -name '*_processed.wav' | head -n1)
+        if [ -z "$$W" ]; then echo "No processed WAV found under /data/out/01-audio_preprocessing" >&2; exit 1; fi
+        exec python /app/accent_identifier.py "$$W" /data/out/03-accent_profiling
+
+  prosody_analysis:
+    build:
+      context: ./04-prosody_analysis
+    image: oral:04-prosody-analysis
+    depends_on:
+      accent_profiling:
+        condition: service_completed_successfully
+    volumes:
+      - ${PIPELINE_DATA_HOST:-./pipeline-data}:/data
+    working_dir: /data/out/04-prosody_analysis
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        mkdir -p /data/out/04-prosody_analysis
+        W=$$(find /data/out/01-audio_preprocessing -name '*_processed.wav' | head -n1)
+        if [ -z "$$W" ]; then echo "No processed WAV" >&2; exit 1; fi
+        exec python /app/prosody-extractor.py "$$W"
+
+  pronunciation_assessment:
+    build:
+      context: ./05-pronunciation_assessment
+    image: oral:05-pronunciation-assessment
+    depends_on:
+      prosody_analysis:
+        condition: service_completed_successfully
+    volumes:
+      - ${PIPELINE_DATA_HOST:-./pipeline-data}:/data
+    working_dir: /data/out/05-pronunciation_assessment
+    environment:
+      AZURE_SPEECH_KEY: ${AZURE_SPEECH_KEY:-}
+      AZURE_SPEECH_REGION: ${AZURE_SPEECH_REGION:-}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        mkdir -p /data/out/05-pronunciation_assessment
+        W=$$(find /data/out/01-audio_preprocessing -name '*_processed.wav' | head -n1)
+        if [ -z "$$W" ]; then echo "No processed WAV" >&2; exit 1; fi
+        exec python /app/pronunciation-scorer.py "$$W"
+
+  synthesis_scoring:
+    build:
+      context: ./06-synthesis_scoring
+    image: oral:06-synthesis-scoring
+    depends_on:
+      pronunciation_assessment:
+        condition: service_completed_successfully
+    volumes:
+      - ${PIPELINE_DATA_HOST:-./pipeline-data}:/data
+    environment:
+      AZURE_OPENAI_ENDPOINT: ${AZURE_OPENAI_ENDPOINT:-}
+      AZURE_OPENAI_API_KEY: ${AZURE_OPENAI_API_KEY:-}
+      AZURE_OPENAI_DEPLOYMENT: ${AZURE_OPENAI_DEPLOYMENT:-}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        mkdir -p /data/out/06-synthesis_scoring
+        exec python /app/final_scoring.py /data/out

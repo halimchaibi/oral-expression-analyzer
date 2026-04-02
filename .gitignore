@@ -1,0 +1,21 @@
+# Environment
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+ENV/
+
+# Local virtual envs under stages
+*/.venv*/
+
+# Data outputs and inputs
+pipeline-data/out/
+pipeline-data/in/
+
+# OS / editor noise
+.DS_Store
+*.log
